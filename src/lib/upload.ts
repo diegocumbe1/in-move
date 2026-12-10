@@ -2,6 +2,7 @@
 
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { notifySessionExpired, SESSION_EXPIRED_MESSAGE } from '@/lib/session-expired';
+import { ensureSession } from '@/lib/ensure-session';
 import { createClient } from '@/lib/supabase/client';
 
 const PHOTO_BUCKET = 'athlete-photos';
@@ -114,6 +115,8 @@ async function uploadViaServer(blob: Blob): Promise<string | null> {
  * (Safari en iPhone/iPad), la convierte el servidor.
  */
 export async function uploadAthletePhoto(file: File): Promise<string> {
+  // Antes de comprimir y subir: sin sesión, Storage solo devuelve un error de RLS.
+  await ensureSession();
   const supabase = createClient();
   const { blob, ext, type } = await compress(file);
   if (type !== 'image/webp') {

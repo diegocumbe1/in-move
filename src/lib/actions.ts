@@ -180,6 +180,15 @@ export async function updateAthlete(
   await db.update(athletes).set(set).where(eq(athletes.id, athleteId));
 }
 
+/** Ruta que genera la subida (src/lib/upload.ts y /api/photos): `<uuid>.<ext>`. */
+const PHOTO_PATH_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|jpe?g|png|heic|heif|gif)$/i;
+
+/** Cambia solo la foto del deportista (la que se toma desde la pantalla de valoración). */
+export async function setAthletePhoto(athleteId: string, photoPath: string): Promise<void> {
+  if (!PHOTO_PATH_RE.test(photoPath)) throw new Error('Ruta de foto inválida.');
+  await db.update(athletes).set({ photoPath, updatedAt: new Date() }).where(eq(athletes.id, athleteId));
+}
+
 /**
  * Guarda una valoración. Si `assessmentId` viene, ACTUALIZA esa ficha;
  * si no, CREA una ficha nueva fechada hoy (historial versionado).
