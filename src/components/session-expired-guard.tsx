@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import { LogIn } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { hasSession } from '@/lib/ensure-session';
+import { isPublicPath } from '@/lib/public-paths';
 import { saveDrafts } from '@/lib/session-draft';
 import { notifySessionExpired, onSessionExpired } from '@/lib/session-expired';
 
@@ -26,9 +28,26 @@ export function SessionExpiredGuard() {
       saveDrafts();
       setExpired(true);
     });
+
+    // Al volver a la pestaña (típico en el celular: la app queda horas en segundo
+    // plano) se revisa la sesión antes de que el usuario escriba o tome una foto.
+    let checking = false;
+    async function checkOnReturn() {
+      if (document.visibilityState !== 'visible' || checking) return;
+      if (isPublicPath(window.location.pathname)) return;
+      checking = true;
+      try {
+        if (!(await hasSession())) notifySessionExpired();
+      } finally {
+        checking = false;
+      }
+    }
+    document.addEventListener('visibilitychange', checkOnReturn);
+
     return () => {
       window.fetch = originalFetch;
       unsubscribe();
+      document.removeEventListener('visibilitychange', checkOnReturn);
     };
   }, []);
 

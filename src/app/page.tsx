@@ -65,6 +65,7 @@ import { DEFAULT_PLAN_LIMITS, type GroupSummary, type PlanLimits } from '@/lib/g
 import { DEFAULT_GROUP_PUBLIC_SETTINGS, GROUP_COLUMNS, PUBLIC_IDENTITIES, type GroupColumnKey, type GroupPublicSettings } from '@/lib/group-columns';
 import * as api from '@/lib/actions';
 import { uploadAthletePhoto } from '@/lib/upload';
+import { publicPhotoUrl } from '@/lib/photo';
 import { useDraftState } from '@/lib/session-draft';
 import { isSessionExpiredError } from '@/lib/session-expired';
 import { createClient as createSupabaseClient } from '@/lib/supabase/client';
@@ -470,10 +471,23 @@ export default function MockMvpApp() {
     await reload();
   }
 
-  function updateAthletePhoto(athleteId: string, photoUrl: string) {
-    setMockAthletes((current) =>
-      current.map((athlete) => (athlete.id === athleteId ? { ...athlete, photoUrl } : athlete)),
-    );
+  /** Sube la foto a Storage y la guarda en el deportista. Devuelve false si no se pudo. */
+  async function changeAthletePhoto(athleteId: string, file: File): Promise<boolean> {
+    try {
+      const photoPath = await uploadAthletePhoto(file);
+      await api.setAthletePhoto(athleteId, photoPath);
+      const photoUrl = publicPhotoUrl(photoPath);
+      setMockAthletes((current) =>
+        current.map((athlete) => (athlete.id === athleteId ? { ...athlete, photoUrl } : athlete)),
+      );
+      return true;
+    } catch (error) {
+      console.error(error);
+      if (!isSessionExpiredError(error)) {
+        alert(`No se pudo guardar la foto. Revisa la conexión e intenta de nuevo.\n\n${errorDetail(error)}`);
+      }
+      return false;
+    }
   }
 
   if (loading) {
@@ -667,7 +681,7 @@ export default function MockMvpApp() {
                     await saveAssessmentDraft(selected.id, draft, formAssessment?.id);
                     setView('athletes');
                   }}
-                  onPhotoChange={(photoUrl) => updateAthletePhoto(selected.id, photoUrl)}
+                  onPhotoChange={(file) => changeAthletePhoto(selected.id, file)}
                   onPreviewPublic={(nextAssessment) => {
                     setPublicAssessment(nextAssessment);
                     setPublicPreview(true);
@@ -1607,10 +1621,24 @@ function AssessmentView({
   isAdmin: boolean;
   onBack: () => void;
   onSave: (draft: AssessmentDraftInput) => Promise<void>;
-  onPhotoChange: (photoUrl: string) => void;
+  onPhotoChange: (file: File) => Promise<boolean>;
   onPreviewPublic: (assessment: Assessment) => void;
 }) {
   const [saving, setSaving] = useState(false);
+  /** Vista previa mientras sube la foto; se descarta al terminar (bien o mal). */
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const uploadingPhoto = photoPreview !== null;
+
+  async function handlePhoto(file: File) {
+    const preview = URL.createObjectURL(file);
+    setPhotoPreview(preview);
+    try {
+      await onPhotoChange(file);
+    } finally {
+      setPhotoPreview(null);
+      URL.revokeObjectURL(preview);
+    }
+  }
   const [saved, setSaved] = useState(false);
   const draftKey = `assessment:${athlete.id}:${assessmentId ?? 'new'}`;
   const [draft, setDraft] = useDraftState<AssessmentDraft>(draftKey, () => {
@@ -1857,12 +1885,17 @@ function AssessmentView({
 
         <div className="mt-6 grid gap-4 rounded-lg border border-border bg-background/35 p-4 md:grid-cols-[120px_minmax(0,1fr)]">
           <div className="flex flex-col items-center justify-center rounded-md border border-dashed border-brand/35 bg-brand/5 p-3">
-            <Avatar name={athlete.name} photoUrl={athlete.photoUrl} size="lg" />
-            <span className="mt-3 text-xs font-semibold text-muted-foreground">Foto</span>
+            <div className={uploadingPhoto ? 'opacity-60' : undefined}>
+              <Avatar name={athlete.name} photoUrl={photoPreview ?? athlete.photoUrl} size="lg" />
+            </div>
+            <span className="mt-3 text-xs font-semibold text-muted-foreground">
+              {uploadingPhoto ? 'Subiendo foto…' : 'Foto'}
+            </span>
             {isAdmin ? (
               <PhotoCaptureControls
                 compact
-                onPhoto={onPhotoChange}
+                disabled={uploadingPhoto}
+                onFile={(file) => void handlePhoto(file)}
               />
             ) : null}
           </div>
@@ -3044,22 +3077,29 @@ function PhotoCaptureControls({
   onFileName,
   onFile,
   compact = false,
+  disabled = false,
 }: {
-  onPhoto: (photoUrl: string) => void;
+  onPhoto?: (photoUrl: string) => void;
   onFileName?: (fileName: string) => void;
   onFile?: (file: File) => void;
   compact?: boolean;
+  disabled?: boolean;
 }) {
-  function handleFile(file: File | undefined) {
+  function handleFile(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    // Se vacía para que volver a elegir el mismo archivo (o reintentar tras un fallo) dispare onChange.
+    input.value = '';
     if (!file) return;
     onFileName?.(file.name);
     onFile?.(file);
-    onPhoto(URL.createObjectURL(file));
+    onPhoto?.(URL.createObjectURL(file));
   }
 
-  const controlClass = compact
-    ? 'flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-border bg-background/70 px-2 text-[11px] font-bold text-foreground transition hover:border-brand/50'
-    : 'flex h-11 cursor-pointer items-center justify-center gap-2 rounded-md border border-border bg-background/70 px-3 text-sm font-bold text-foreground transition hover:border-brand/50';
+  const controlClass = `${
+    compact
+      ? 'flex h-9 items-center justify-center gap-1.5 rounded-sm border border-border bg-background/70 px-2 text-[11px] font-bold text-foreground transition'
+      : 'flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-background/70 px-3 text-sm font-bold text-foreground transition'
+  } ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:border-brand/50'}`;
 
   return (
     <div className={compact ? 'mt-3 grid w-full gap-2' : 'mt-4 grid w-full gap-2'}>
@@ -3070,7 +3110,8 @@ function PhotoCaptureControls({
           type="file"
           accept="image/*"
           className="sr-only"
-          onChange={(event) => handleFile(event.target.files?.[0])}
+          disabled={disabled}
+          onChange={(event) => handleFile(event.currentTarget)}
         />
       </label>
       <label className={controlClass}>
@@ -3081,7 +3122,8 @@ function PhotoCaptureControls({
           accept="image/*"
           capture="environment"
           className="sr-only"
-          onChange={(event) => handleFile(event.target.files?.[0])}
+          disabled={disabled}
+          onChange={(event) => handleFile(event.currentTarget)}
         />
       </label>
     </div>
@@ -3168,7 +3210,7 @@ function CreateAthleteModal({
               )}
             </div>
             <span className="mt-3 block text-sm font-semibold text-foreground">Foto del deportista</span>
-            <span className="mt-1 block max-w-[140px] truncate text-xs text-muted-foreground">{form.photoLost && !form.photoFile ? 'Vuelve a elegir la foto' : fileName || 'Storage simulado'}</span>
+            <span className="mt-1 block max-w-[140px] truncate text-xs text-muted-foreground">{form.photoLost && !form.photoFile ? 'Vuelve a elegir la foto' : fileName || 'JPG, PNG o HEIC'}</span>
             <PhotoCaptureControls
               onFileName={setFileName}
               onPhoto={(photoUrl) => update('photoUrl', photoUrl)}
